@@ -25,13 +25,10 @@ classifiers = [
 ]
 dependencies = [
     "biopython",
-    "genomespy",
     "gprofiler-official",
-    "gradio",
     "hydra-core",
     "lingam",
     "matplotlib",
-    "jupyter-packaging",
     "MOODS-python",
     "networkx",
     "numpy",
@@ -53,9 +50,6 @@ dependencies = [
     "xmlschema",
     "zarr>=3",
     "numcodecs",
-    "nglview<4",
-    "py3Dmol",
-    "ruff>=0.14.13",
 ]
 dynamic = ["version"]
 
@@ -76,6 +70,7 @@ dev = [
     "setuptools_scm",
     # static checking
     "pre-commit",
+    "ruff>=0.14.13",
     "ipykernel",
     "jupyter",
     "jupyter-packaging",
@@ -105,6 +100,22 @@ doc = [
     "matplotlib!=3.6.1",
     "sphinxcontrib-bibtex",
     "setuptools", # undeclared dependency of sphinxcontrib-bibtex→pybtex
+]
+app = [
+    "genomespy",
+    "gradio",
+    "nglview<4",
+    "py3Dmol",
+]
+viewer = [
+    "nglview<4",
+    "py3Dmol",
+]
+notebook = [
+    "jupyter",
+    "jupyter-packaging",
+    "nglview<4",
+    "py3Dmol",
 ]
 gpu = [
     #"esm",

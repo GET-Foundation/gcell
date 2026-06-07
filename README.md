@@ -35,6 +35,16 @@ The long term goal of this package is to create a open-source, community-involve
 pip install git+https://github.com/GET-Foundation/gcell.git@main
 ```
 
+The default install keeps interactive and model-heavy stacks out of the base
+environment. Add extras only when you need them:
+
+```
+pip install 'gcell[app]'       # Gradio demo app and GenomeSpy visualizations
+pip install 'gcell[viewer]'    # nglview/py3Dmol protein structure viewers
+pip install 'gcell[notebook]'  # Jupyter notebook widget support
+pip install 'gcell[torch]'     # torch-backed motif tensor/GPU helpers
+```
+
 ## License
 
 `gcell` is open-source software licensed under the MIT License. See the LICENSE file for more details.
