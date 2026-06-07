@@ -6,6 +6,16 @@ To use `gcell` from another project, install it using your favourite environment
 $ pip install git+https://github.com/GET-Foundation/gcell.git@main
 ```
 
+The base install is intended for non-interactive library and CLI use. Optional
+UI, notebook, viewer, and tensor dependencies are split into extras:
+
+```console
+$ pip install 'gcell[app]'       # Gradio demo app and GenomeSpy visualizations
+$ pip install 'gcell[viewer]'    # nglview/py3Dmol protein structure viewers
+$ pip install 'gcell[notebook]'  # Jupyter notebook widget support
+$ pip install 'gcell[torch]'     # torch-backed motif tensor/GPU helpers
+```
+
 (dev-install-instructions)=
 
 ## Development Version
@@ -21,7 +31,7 @@ $ cd gcell
 
 :::{group-tab} uv (recommended)
 ```console
-$ uv sync --all-extras        # install all dependencies
+$ uv sync --all-extras        # install all optional dependencies
 $ uv run pytest               # run tests
 $ uv run sphinx-build docs docs/_build  # build docs
 ```
