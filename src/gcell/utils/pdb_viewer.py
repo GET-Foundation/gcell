@@ -1,10 +1,18 @@
-import nglview as nv
-import py3Dmol
-
 from .s3 import open_file_with_s3
 
 
+def _require_viewer_package(module_name: str, extra: str):
+    try:
+        return __import__(module_name)
+    except ImportError as exc:
+        raise ImportError(
+            f"{module_name} is required for protein structure viewing. "
+            f"Install it with: pip install 'gcell[{extra}]'"
+        ) from exc
+
+
 def view_pdb_ipython(pdb_path):
+    nv = _require_viewer_package("nglview", "viewer")
     view = nv.NGLWidget()
     view.add_component(nv.FileStructure(pdb_path))
     # view.update_cartoon(color='red', component=0)
@@ -15,6 +23,7 @@ def view_pdb_html(path_to_pdb, s3_file_sys=None):
     """
     #function to display pdb in py3dmol
     """
+    py3Dmol = _require_viewer_package("py3Dmol", "viewer")
     pdb = open_file_with_s3(path_to_pdb, "r", s3_file_sys=s3_file_sys).read()
 
     view = py3Dmol.view(width=500, height=500)
