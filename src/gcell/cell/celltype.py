@@ -1689,9 +1689,15 @@ class GETHydraCellType(Celltype):
         """Load zarr data from zarr path."""
         logging.info(f"Loading zarr data from {self.zarr_path}")
         self._zarr_data = zarr.open(self.zarr_path, mode="r")
-        self.genelist = [
-            x.strip(" ") for x in self._zarr_data["available_genes"][:].reshape(-1)
-        ]
+        if "available_genes" in self._zarr_data:
+            genes = self._zarr_data["available_genes"][:].reshape(-1)
+        elif "avaliable_genes" in self._zarr_data:
+            genes = self._zarr_data["avaliable_genes"][:].reshape(-1)
+        else:
+            raise KeyError(
+                f"{self.zarr_path} missing available_genes (or legacy avaliable_genes)"
+            )
+        self.genelist = [str(x).strip() for x in genes]
 
     def _process_data(self):
         """Process data using vectorized operations."""
@@ -1699,10 +1705,13 @@ class GETHydraCellType(Celltype):
 
         # Get all data upfront
         focus_idx = 100  # Since this was hardcoded in model interpretation code
-        available_genes = self._zarr_data["available_genes"][:].reshape(-1)
+        if "available_genes" in self._zarr_data:
+            available_genes = self._zarr_data["available_genes"][:].reshape(-1)
+        else:
+            available_genes = self._zarr_data["avaliable_genes"][:].reshape(-1)
         chromosome = self._zarr_data["chromosome"][:].flatten()
         # strip whitespace from chromosome
-        chromosome = np.array([x.strip(" ") for x in chromosome])
+        chromosome = np.array([x.strip() for x in chromosome])
         peak_coord = self._zarr_data["peak_coord"][:]
         input_data = self._zarr_data["input"][:]
         if self.prediction_target == "exp":
@@ -1735,8 +1744,8 @@ class GETHydraCellType(Celltype):
         # Create DataFrame directly
         self.gene_annot = pd.DataFrame(
             {
-                "gene_name": [x.strip(" ") for x in available_genes],
-                "Chromosome": [x.strip(" ") for x in chromosome],
+                "gene_name": [x.strip() for x in available_genes],
+                "Chromosome": [x.strip() for x in chromosome],
                 "Start": peak_coord[:, focus_idx, 0].astype(int),
                 "End": peak_coord[:, focus_idx, 1].astype(int),
                 "Strand": strands,
@@ -1808,9 +1817,8 @@ class GETHydraCellType(Celltype):
         """
         v = self.gene_annot[self.gene_annot["gene_name"] == gene_name]["Strand"].values
         if isinstance(v, np.ndarray):
-            return v[0]
-        else:
-            return v
+            return int(v[0])
+        return int(v)
 
     def get_powerlaw_at_distance(self, distances, min_distance=5000):
         """Get the powerlaw trained on k562 Hi-C data at a given distance.
@@ -1918,12 +1926,33 @@ class GETHydraCellType(Celltype):
             jacobians.append(jacob_norm)
         return jacobians
 
+    def _resolve_jacobian_layer(self, strand: int, layer: str | None):
+        """Return the per-gene jacobian array group for a strand/layer."""
+        root = self._zarr_data["jacobians"][self.prediction_target][str(int(strand))]
+        if layer is not None and layer in root:
+            return root[layer]
+        if layer is not None and "/" in layer:
+            node = root
+            for part in layer.split("/"):
+                node = node[part]
+            return node
+        for candidate in ("region_embed", "input"):
+            if candidate in root:
+                if candidate == "input" and "region_motif" in root["input"]:
+                    return root["input"]["region_motif"]
+                if candidate != "input":
+                    return root[candidate]
+        raise KeyError(
+            f"Jacobian layer {layer!r} not found under "
+            f"jacobians/{self.prediction_target}/{strand}"
+        )
+
     def get_gene_jacobian(
         self,
         gene_name: str,
         multiply_input=True,
         multiply_atac=False,
-        layer="input/region_motif",
+        layer=None,
         return_norm=False,
     ) -> list[OneGeneJacobian]:
         """Get jacobians for all TSS of a gene.
@@ -1945,14 +1974,13 @@ class GETHydraCellType(Celltype):
         if self.prediction_target != "exp":
             strand = 0
         jacobians = []
+        jac_layer = self._resolve_jacobian_layer(strand, layer)
         for k, i in enumerate(indices):
-            jacob = self._zarr_data["jacobians"][self.prediction_target][str(strand)][
-                layer
-            ][i]
+            jacob = jac_layer[i]
             input_data = self._zarr_data["input"][i]
 
-            if multiply_input:
-                jacob = jacob * input_data
+            if multiply_input and jacob.shape[1] == input_data.shape[1]:
+                jacob = jacob * input_data[:, : jacob.shape[1]]
             if multiply_atac:
                 jacob = jacob * self._zarr_data["input"][i][:, -1]
             if return_norm:
@@ -1975,6 +2003,35 @@ class GETHydraCellType(Celltype):
             )
 
         return jacobians
+
+    def get_gene_jacobian_summary(self, gene_name: str, axis="motif"):
+        """Summarize Jacobians using hydra zarr layer layout."""
+        if axis == "motif":
+            gene_jacobs = self.get_gene_jacobian(gene_name, layer="input/region_motif")
+            return pd.concat([j.summarize(axis) for j in gene_jacobs], axis=1).sum(
+                axis=1
+            )
+
+        indices = self.get_gene_idx(gene_name)
+        strand = self.get_gene_strand(gene_name)
+        jac_layer = self._resolve_jacobian_layer(strand, "region_embed")
+        rows = []
+        for k, i in enumerate(indices):
+            region_scores = np.linalg.norm(jac_layer[i], axis=1)
+            start_idx = k * self.num_region_per_sample
+            end_idx = start_idx + self.num_region_per_sample
+            peaks = self.peak_annot.query(f"Gene == '{gene_name}'").iloc[
+                start_idx:end_idx
+            ]
+            df = peaks[["index", "Chromosome", "Start", "End"]].copy()
+            df["Score"] = region_scores
+            rows.append(df)
+        return (
+            pd.concat(rows)
+            .groupby(["index", "Chromosome", "Start", "End"])
+            .Score.sum()
+            .reset_index()
+        )
 
     def get_gene_chromosome(self, gene_name: str) -> str:
         """Get the chromosome of a gene."""
