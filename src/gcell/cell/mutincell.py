@@ -13,16 +13,18 @@ import concurrent.futures
 import contextlib
 import re
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
+from pyfaidx import Fasta
 from pyranges import PyRanges as pr
 
 from .._logging import get_logger
 from .._settings import get_setting
-from ..cell.celltype import CellType, GETCellType, GETHydraCellType
+from ..cell.celltype import Celltype, GETCellType, GETHydraCellType
 from ..config.config import load_config
 from ..dna.genome import Genome, GenomicRegionCollection
 from ..dna.mutation import Mutations, read_rsid_parallel
@@ -31,6 +33,69 @@ from ..dna.sequence import DNASequence, DNASequenceCollection
 
 annotation_dir = get_setting("annotation_dir")
 logger = get_logger(__name__)
+
+
+def _prepare_celltype_config(
+    config_source,
+    *,
+    data_dir: str | Path | None = None,
+    interpret_dir: str | Path | None = None,
+) -> DictConfig:
+    """Load a legacy GET config without replacing caller-provided paths.
+
+    ``CellMutCollection`` reads precomputed interpretation artifacts; it does
+    not load a model checkpoint. The config may be a Hydra config name, a YAML
+    path, a mapping, or an existing ``DictConfig``.
+    """
+    if isinstance(config_source, DictConfig):
+        cfg = OmegaConf.create(OmegaConf.to_container(config_source, resolve=False))
+    elif isinstance(config_source, Mapping):
+        cfg = OmegaConf.create(config_source)
+    elif Path(str(config_source)).is_file():
+        cfg = OmegaConf.load(config_source)
+    else:
+        cfg = load_config(str(config_source))
+
+    if OmegaConf.select(cfg, "celltype") is None:
+        raise ValueError("The cell-type config must contain a 'celltype' section")
+
+    # The scorer requires inputs and Jacobians. Preserve all unrelated caller
+    # settings, including num_cls, assets_dir, and S3 configuration.
+    OmegaConf.update(cfg, "celltype.input", True, force_add=True)
+    OmegaConf.update(cfg, "celltype.jacob", True, force_add=True)
+    if data_dir is not None:
+        OmegaConf.update(cfg, "celltype.data_dir", str(data_dir), force_add=True)
+    if interpret_dir is not None:
+        OmegaConf.update(
+            cfg, "celltype.interpret_dir", str(interpret_dir), force_add=True
+        )
+
+    for key in ("celltype.data_dir", "celltype.interpret_dir"):
+        if OmegaConf.select(cfg, key) in (None, ""):
+            raise ValueError(
+                f"Missing required config value '{key}'. Pass it in the config "
+                "or as an explicit CellMutCollection keyword argument."
+            )
+    return cfg
+
+
+def _load_genome_from_path(assembly: str, genome_path: str | Path | None) -> Genome:
+    """Load a genome from an explicit FASTA while retaining legacy API support."""
+    if genome_path is None:
+        return Genome(assembly)
+
+    fasta_path = Path(genome_path)
+    if fasta_path.is_dir():
+        fasta_path = fasta_path / f"{assembly}.fa"
+    if not fasta_path.is_file():
+        raise FileNotFoundError(f"Genome FASTA not found: {fasta_path}")
+
+    genome = Genome(assembly, load_genome_seq=False)
+    genome.genome_seq = Fasta(str(fasta_path))
+    genome.chr_suffix = (
+        "chr" if list(genome.genome_seq.keys())[0].startswith("chr") else ""
+    )
+    return genome
 
 
 class MutationsInCellType:
@@ -42,12 +107,12 @@ class MutationsInCellType:
         The genome object.
     df : pd.DataFrame
         The mutation data.
-    cell_type : CellType
+    cell_type : Celltype
         The cell type object.
 
     """
 
-    def __init__(self, genome: Genome, df: pd.DataFrame, cell_type: CellType):
+    def __init__(self, genome: Genome, df: pd.DataFrame, cell_type: Celltype):
         self.celltype = cell_type
         df = pr(cell_type.peak_annot).join(pr(df)).df
         # keep only variants with one base change
@@ -114,6 +179,16 @@ class CellMutCollection:
         The list of cell types.
     variant_list : list[str]
         The list of variants.
+    data_dir : str or Path, optional
+        Override ``celltype.data_dir`` from the supplied config.
+    interpret_dir : str or Path, optional
+        Override ``celltype.interpret_dir`` from the supplied config.
+
+    Notes
+    -----
+    This legacy class reads precomputed interpretation/Jacobian artifacts. A
+    checkpoint must first be run in GET ``interpret`` mode. For new analyses,
+    prefer :class:`GETHydraCellMutCollection`.
 
     """
 
@@ -128,6 +203,8 @@ class CellMutCollection:
         output_dir,
         num_workers,
         *,
+        data_dir: str | Path | None = None,
+        interpret_dir: str | Path | None = None,
         debug: bool = False,
         celltype_annot_path: str | None = None,
         cell_obj_dict: dict[str, GETCellType] | None = None,
@@ -142,20 +219,14 @@ class CellMutCollection:
         self.num_workers = num_workers
         self.get_config_path = get_config_path
 
-        self.genome = Genome("hg38", genome_path)
+        self.genome = _load_genome_from_path("hg38", genome_path)
         self.motif = NrMotifV1.load_from_pickle(motif_path)
         self.debug = debug
 
-        self.get_config = load_config(get_config_path)
-        self.get_config.celltype.jacob = True
-        self.get_config.celltype.num_cls = 2
-        self.get_config.celltype.input = True
-        self.get_config.celltype.embed = False
-        self.get_config.celltype.assets_dir = ""
-        self.get_config.s3_file_sys = ""
-        self.get_config.celltype.data_dir = "/manitou/pmg/users/xf2217/pretrain_human_bingren_shendure_apr2023/fetal_adult/"
-        self.get_config.celltype.interpret_dir = (
-            "/pmglocal/xf2217/Interpretation_all_hg38_allembed_v4_natac"
+        self.get_config = _prepare_celltype_config(
+            get_config_path,
+            data_dir=data_dir,
+            interpret_dir=interpret_dir,
         )
 
         if self.debug:
